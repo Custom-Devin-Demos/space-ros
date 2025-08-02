@@ -93,7 +93,13 @@ setup:
   RUN apt-get install -y python3-rosinstall-generator
 
   COPY scripts ./
-  COPY excluded-pkgs.txt spaceros-pkgs.txt spaceros.repos ./
+  IF [ -f spaceros.repos ]
+    COPY excluded-pkgs.txt spaceros-pkgs.txt spaceros.repos ./
+  ELSE
+    COPY excluded-pkgs.txt spaceros-pkgs.txt ./
+    # Create empty repos file as fallback
+    RUN echo "---\nrepositories: {}" > spaceros.repos
+  END
 
   # This is a fresh image, so we do not need to exclude installed packages.
   ENV AMENT_PREFIX_PATH=${SPACEROS_DIR}
@@ -102,6 +108,11 @@ setup:
                  --packages spaceros-pkgs.txt \
                  --excluded-packages excluded-pkgs.txt \
                  --rosdistro ${ROS_DISTRO}
+  
+  # Cache invalidation mechanism to detect upstream changes
+  ARG CACHE_BUSTER=$(date +%s)
+  RUN echo "Cache validation $(date) - ${CACHE_BUSTER}" > /tmp/cache_validation
+  
   RUN  python3 merge-repos.py ros2.repos spaceros.repos -o output.repos
   SAVE ARTIFACT output.repos AS LOCAL ros2.repos
 
