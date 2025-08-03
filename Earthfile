@@ -94,6 +94,11 @@ setup:
 
   COPY scripts ./
   COPY excluded-pkgs.txt spaceros-pkgs.txt spaceros.repos ./
+  COPY colcon_ws_config ./colcon_ws_config
+
+  # Generate checksums for configuration files to ensure cache invalidation
+  RUN find . -name "*.txt" -o -name "*.repos" -o -name "*.yaml" -o -name "*.cmake" -o -name "*.py" -o -name "*.sh" | \
+      sort | xargs sha256sum > config_checksums.txt
 
   # This is a fresh image, so we do not need to exclude installed packages.
   ENV AMENT_PREFIX_PATH=${SPACEROS_DIR}
@@ -104,6 +109,7 @@ setup:
                  --rosdistro ${ROS_DISTRO}
   RUN  python3 merge-repos.py ros2.repos spaceros.repos -o output.repos
   SAVE ARTIFACT output.repos AS LOCAL ros2.repos
+  SAVE ARTIFACT config_checksums.txt
 
 ###############################################################################
 ### IKOS Installation
@@ -186,13 +192,31 @@ ADD_IKOS:
 ###############################################################################
 ### Sources Stage
 # This stage is responsible for fetching the ROS 2 workspace sources.
+# Cache invalidation triggers:
+# - Configuration file changes (tracked via config_checksums.txt)
+# - Local source overlays (src_overlay directory if present)
+# - Repository configuration changes (spaceros.repos, excluded-pkgs.txt, etc.)
 ###############################################################################
 sources:
   FROM +setup
 
   RUN apt-get update && apt-get install -y python3-vcstool
-  RUN mkdir src -p \
-      && vcs import --retry 3 src < output.repos \
+  
+  # Copy configuration checksums to ensure cache invalidation when configs change
+  COPY +setup/config_checksums.txt ./
+  
+  # Create src directory and check for local source overlays
+  RUN mkdir src -p
+  
+  # Copy any local source overlays or patches if they exist
+  # This ensures cache invalidation when local development files change
+  IF [ -d "src_overlay" ]
+    COPY src_overlay ./src_overlay
+    RUN cp -r src_overlay/* src/ 2>/dev/null || true
+  END
+  
+  # Import sources using vcs and generate exact repos for reproducibility
+  RUN vcs import --retry 3 src < output.repos \
       && vcs export --exact src > exact.repos
 
   # Save artifacts to be used
@@ -247,6 +271,9 @@ build:
   ARG --required IMAGE_VARIANT
   FROM +rosdep
 
+  # Copy configuration checksums to track config changes
+  COPY +setup/config_checksums.txt ./
+  
   # Uncrustify Vendor has vcstool as a dependency
   RUN apt-get update && apt-get install -y \
         python3-vcstool \
@@ -265,6 +292,7 @@ BUILD_WORKSPACE:
   # If Dev, we do not use a merge install for the sake of testing and development
   IF [ "${IMAGE_VARIANT}" = "dev" ]
     COPY colcon_ws_config colcon_ws_config
+    # Ensure colcon workspace config changes trigger cache invalidation
     RUN python3 colcon_ws_config/prepare_workspace.py # outputs spaceros-linters.meta
     RUN colcon build \
         --metas ./spaceros-linters.meta \
